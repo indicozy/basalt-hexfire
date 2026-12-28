@@ -1,0 +1,17 @@
+<!doctype html><meta charset=utf-8><title>hexfire web comparison</title>
+<body style="margin:0;background:#090B0D;overflow:hidden"><canvas id=c></canvas>
+<script src=experts-gl.js></script><script src=experts-live.js></script><script src=experts.js></script><script>
+// The Basalt page's own drawing code, with hexfire's grid and a similar pick rate: 8 of 224 experts per layer per step.
+const q=new URLSearchParams(location.search),fps=+q.get("fps")||30,rate=+q.get("rate")||60,L=32,E=224,N=L*E,W=innerWidth,H=innerHeight;
+const X=BTViews.experts,V=BTViews.expertsLive,g=BTViews.expertsGl.create(document.getElementById("c"));
+const mx=W*.03,my=H*.03,lay=X.gridLayout(L,E,W-2*mx,H-2*my,0),xy=new Float32Array(2*N);
+for(let l=0,i=0;l<L;l++)for(let e=0;e<E;e++){const c=X.cellXY(lay,E,l,e);xy[i++]=c.x+mx;xy[i++]=c.y+my}
+g.layout({L,E,lay:xy,W,H,dpr:1,pitch:lay.pitch});
+g.base(new Float32Array(N).fill(.5),new Uint8Array(N),new Uint8Array(N).fill(15),{tier:["#C2CAD0","#888888","#888888","#888888"],card:[]});
+const gate=V.createGate(fps);let draws=0,seen=performance.now();
+function frame(now){requestAnimationFrame(frame);if(!gate.due(now))return;
+ const n=Math.min(20,Math.floor((now-seen)*rate/1000));if(n>0){seen+=n*1000/rate;for(let s=0;s<n;s++){const a=[];for(let l=0;l<L;l++)for(let k=0;k<8;k++)a.push(l*E+(Math.random()**2*E|0));g.flash(a,a.map(()=>.45+.55*Math.random()),now)}}
+ g.draw(now);draws++}
+requestAnimationFrame(frame);
+window.info=()=>({draws,t:performance.now(),W,H,dpr:devicePixelRatio});
+</script>

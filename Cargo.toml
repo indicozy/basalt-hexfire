@@ -1,0 +1,23 @@
+[package]
+name = "hexfire"
+version = "0.1.0"
+edition = "2021"
+description = "Native X11 wallpaper: the Basalt experts fire hexagons"
+license = "MIT"
+
+[dependencies]
+serde_json = "1"
+x11rb = { version = "0.13", features = ["allow-unsafe-code", "shape", "randr", "dpms"] }
+x11-dl = "2.21"
+glutin = { version = "0.32", default-features = false, features = ["egl", "x11"] }
+raw-window-handle = "0.6"
+glow = "0.16"
+png = "0.18"
+libc = "0.2"
+signal-hook = "0.3"
+
+[profile.release]
+opt-level = 3
+
+[profile.test]
+opt-level = 2

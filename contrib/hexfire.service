@@ -1,0 +1,15 @@
+[Unit]
+Description=hexfire wallpaper (Basalt experts fire hexagons)
+PartOf=i3-session.target
+After=i3-session.target
+
+[Service]
+ExecStart=%h/.local/bin/hexfire
+ExecStopPost=-%h/.fehbg
+EnvironmentFile=-%h/.config/hexfire/env
+Restart=on-failure
+RestartSec=5
+Nice=5
+
+[Install]
+WantedBy=i3-session.target
