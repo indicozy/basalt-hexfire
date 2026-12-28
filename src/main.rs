@@ -15,6 +15,7 @@ mod shot;
 mod sim;
 mod synth;
 mod watch;
+mod wave;
 
 use app::Output as _;
 use args::{Args, Mode};
@@ -60,7 +61,7 @@ fn setup(gl: &glow::Context, size: (u32, u32), grid: (u32, u32), sim: &mut Sim) 
     let lay = layout::grid_layout(l, e, rect.2, rect.3, 0.0).ok_or("the grid does not fit the output")?;
     let centres = layout::centres(l, e, rect).ok_or("the grid has no cell centres")?;
     let dense = sim.look() == Look::Dense;
-    Renderer::new(gl, size, lay.pitch, &centres, &mut sim.store, dense)
+    Renderer::new(gl, size, lay.pitch, &centres, &mut sim.store, dense, grid)
 }
 
 /// The desktop: the fire is drawn into the root background until another program takes it.
@@ -89,26 +90,48 @@ fn wallpaper(a: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// With --rate: the sim follows a model answering at that speed, as the approximate server data would steer it.
+fn steer_at_rate(a: &Args, sim: &mut Sim) {
+    use net::track::{Level, SourceEvent};
+    let Some(rate) = a.rate else { return };
+    let (layers, experts) = a.grid;
+    let grid = SourceEvent::Grid { layers, experts, look: Look::Experts, level: Level::Approx, model: "preview".into() };
+    sim.apply(grid, 0.0);
+    let mut rng = synth::Rng::new(a.seed);
+    let raw: Vec<f64> = (0..576).map(|_| 0.2 + rng.f64().powi(3) * 4.0).collect();
+    let scale = rate * 8.0 * f64::from(layers) / raw.iter().sum::<f64>();
+    let cells = raw.iter().map(|v| (v * scale) as f32).collect();
+    sim.apply(SourceEvent::Steer { cells, tok_s: rate as f32, active: true }, 0.0);
+}
+
 /// One frame at `at` seconds of the synthetic run, fixed steps of 1000/fps, written as a PNG.
 fn screenshot(a: &Args, file: &str, at: f64) -> Result<(), String> {
     let (w, h) = a.size;
     let (l, e) = a.grid;
     let fps = a.fps;
     let mut sim = Sim::new(a.seed, l, e, a.busy, fps);
+    steer_at_rate(a, &mut sim);
     let ctx = GlCtx::open()?;
     let gl = &ctx.gl;
     let mut rend = setup(gl, a.size, a.grid, &mut sim)?;
     let target = Target::new(gl, w, h)?;
     let frames = (at * fps).round() as u64;
+    let ver = sim.layout_version();
     for k in 1..=frames {
         sim.advance(k as f64 * 1000.0 / fps);
+    }
+    if sim.layout_version() != ver {
+        rend.delete(gl);
+        rend = setup(gl, a.size, sim.grid(), &mut sim)?;
+        rend.upload_base(gl, sim.base());
     }
     let now = frames as f64 * 1000.0 / fps;
     target.bind(gl);
     if sim.take_base_dirty() {
         rend.upload_base(gl, sim.base());
     }
-    rend.draw(gl, &mut sim.store, now, 1.0);
+    let band = rend.band(sim.front());
+    rend.draw(gl, &mut sim.store, now, 1.0, band);
     let rgb = target.read_rgb(gl);
     target.delete(gl);
     shot::write_png(file, w, h, &rgb)
@@ -234,7 +257,8 @@ impl app::Paint for Painter<'_> {
         }
         let warm = sim.heard() || self.start.elapsed() >= COLD;
         let fade = if warm { sim.fade() } else { 0.0 };
-        self.rend.draw(self.gl, &mut sim.store, now, fade);
+        let band = self.rend.band(sim.front());
+        self.rend.draw(self.gl, &mut sim.store, now, fade, band);
         Ok(())
     }
 }
@@ -244,6 +268,7 @@ fn bench(a: &Args, secs: f64) -> Result<(), String> {
     let (w, h) = a.size;
     let fps = a.fps;
     let mut sim = Sim::new(a.seed, a.grid.0, a.grid.1, true, fps);
+    steer_at_rate(a, &mut sim);
     let ctx = GlCtx::open()?;
     let gl = &ctx.gl;
     let rend = setup(gl, a.size, a.grid, &mut sim)?;

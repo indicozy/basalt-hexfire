@@ -323,7 +323,7 @@ pub struct Steered {
 }
 
 const STEER_FLOOR: f64 = 0.01; // of the largest cell value
-const STEER_PICKS_MAX: f64 = 16.0;
+const STEER_PICKS_MAX: f64 = 32.0;
 
 fn fnv(s: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -372,7 +372,7 @@ impl Steered {
             let v = if n == 0 { 0.0 } else { clean(cells[p * n / t]) };
             self.weight[p] = (v + floor) * self.pop[p];
         }
-        self.rate = if tok_s.is_finite() && tok_s > 0.0 { (tok_s as f64).clamp(5.0, 120.0) } else { 40.0 };
+        self.rate = if tok_s.is_finite() && tok_s > 0.0 { (tok_s as f64).clamp(5.0, 200.0) } else { 40.0 };
         let per = sum / (self.rate * self.layers as f64);
         self.picks = per.round().clamp(1.0, STEER_PICKS_MAX) as usize;
         if !active || self.layers == 0 || self.experts == 0 {

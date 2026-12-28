@@ -39,12 +39,14 @@ pub struct Args {
     /// the window class that counts as the lock screen (default i3lock)
     pub lock_class: String,
     pub argb_covers: ArgbCovers,
+    /// offscreen modes: show a model answering at this many tokens a second, not the made-up run
+    pub rate: Option<f64>,
 }
 
 const USAGE: &str = "usage: hexfire [--server URL|off] [--no-pause] [--lock-class CLASS] [--argb-covers probe|never|always] \
 [--busy] [--stats SECONDS] [--seed N] [--grid LxE] [--fps N]\n       hexfire --screenshot FILE --at SECONDS [--size WxH] [--seed N] [--busy] \
-[--grid LxE] [--fps N]\n       hexfire --bench SECONDS [--stats SECONDS] [--size WxH] [--seed N] [--busy] \
-[--grid LxE] [--fps N]";
+[--grid LxE] [--fps N] [--rate TOKENS_S]\n       hexfire --bench SECONDS [--stats SECONDS] [--size WxH] [--seed N] [--busy] \
+[--grid LxE] [--fps N] [--rate TOKENS_S]";
 
 pub fn parse(argv: &[String]) -> Result<Args, String> {
     let mut seed = 1u64;
@@ -52,6 +54,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     let mut grid = (32u32, 224u32);
     let mut size: Option<(u32, u32)> = None;
     let mut busy = false;
+    let mut rate = None;
     let mut stats = None;
     let mut screenshot: Option<String> = None;
     let mut at: Option<f64> = None;
@@ -76,6 +79,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "--screenshot" => screenshot = Some(value("--screenshot")?),
             "--at" => at = Some(non_negative(&value("--at")?, "--at")?),
             "--bench" => bench = Some(positive(&value("--bench")?, "--bench")?),
+            "--rate" => rate = Some(positive(&value("--rate")?, "--rate")?),
             "--stats" => stats = Some(positive(&value("--stats")?, "--stats")?),
             "--server" => {
                 wall_only.get_or_insert("--server");
@@ -123,8 +127,11 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     if size.is_some() && !offscreen {
         return Err(format!("--size only goes with --screenshot or --bench\n{USAGE}"));
     }
+    if rate.is_some() && !offscreen {
+        return Err(format!("--rate only goes with --screenshot or --bench\n{USAGE}"));
+    }
     let size = size.unwrap_or((2560, 1440));
-    Ok(Args { mode, seed, fps, grid, size, busy, stats, server, no_pause, lock_class, argb_covers })
+    Ok(Args { mode, seed, fps, grid, size, busy, stats, server, no_pause, lock_class, argb_covers, rate })
 }
 
 /// "off" is None; otherwise an http or https URL.
@@ -236,6 +243,8 @@ mod tests {
             "--bench 5 --server off",
             "--bench 5 --no-pause",
             "--bench 5 --argb-covers never",
+            "--rate 60",
+            "--bench 5 --rate 0",
             "--server ftp://x",
             "--server",
             "--lock-class",

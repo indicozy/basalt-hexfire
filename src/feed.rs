@@ -4,9 +4,6 @@ use std::collections::VecDeque;
 
 const WINDOW_MS: f64 = 1000.0; // the rate and the step interval look back this far
 const EPS: f64 = 1e-9; // slack for float comparisons of times, in ms
-const FLOOR: f64 = 0.45; // a picked expert is never dimmer than this
-const TOP_SMOOTH: f64 = 0.2; // share of the gap to the new 99th percentile taken each note
-const KEEP: usize = 512; // recent non-zero counts the scale remembers
 
 /// XHOT pairs: "<gap>" or "<gap>:<count>", comma separated, rising; the first gap counts from -1.
 pub fn decode_pairs(s: &str, n: u64) -> Option<(Vec<u32>, Vec<u32>)> {
@@ -150,64 +147,6 @@ impl<T> Queue<T> {
     }
 }
 
-/// The top is the 99th percentile of recent non-zero counts, smoothed.
-pub struct Scale {
-    ring: Vec<f64>,
-    n: usize,
-    pos: usize,
-    top: f64,
-}
-
-impl Default for Scale {
-    fn default() -> Self {
-        Scale { ring: vec![0.0; KEEP], n: 0, pos: 0, top: 0.0 }
-    }
-}
-
-impl Scale {
-    pub fn new() -> Scale {
-        Scale::default()
-    }
-
-    fn percentile99(&self) -> f64 {
-        let mut sorted: Vec<f64> = self.ring[..self.n].to_vec();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        sorted[(self.n - 1).min((0.99 * self.n as f64).floor() as usize)]
-    }
-
-    pub fn note(&mut self, counts: &[u32]) {
-        let mut added = false;
-        for &c in counts {
-            if c == 0 {
-                continue;
-            }
-            self.ring[self.pos] = c as f64;
-            self.pos = (self.pos + 1) % KEEP;
-            if self.n < KEEP {
-                self.n += 1;
-            }
-            added = true;
-        }
-        if !added || self.n == 0 {
-            return;
-        }
-        let target = self.percentile99();
-        self.top = if self.top > 0.0 { self.top + (target - self.top) * TOP_SMOOTH } else { target };
-    }
-
-    /// 0 for no pick; sqrt of the count over the top, capped at 1 and never under FLOOR; with no top yet, 1.
-    pub fn level(&self, count: u32) -> f64 {
-        if count == 0 {
-            return 0.0;
-        }
-        if !(self.top > 0.0) {
-            return 1.0;
-        }
-        FLOOR.max(1.0f64.min((count as f64 / self.top).sqrt()))
-    }
-}
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,21 +275,5 @@ mod tests {
         q.push("b", 5000.0);
         assert_eq!(q.take(5100.0, 16.0), Vec::<&str>::new(), "b must not play before its delay");
         assert_eq!(q.take(5150.0, 16.0), vec!["b"]);
-    }
-
-
-    #[test]
-    fn scale_brightness() {
-        let mut s = Scale::new();
-        assert_eq!(s.level(0), 0.0);
-        assert_eq!(s.level(5), 1.0, "no top yet: 1");
-        s.note(&[1, 0, 2, 3, 100]);
-        assert_eq!(s.level(1), 0.45, "small pick floored");
-        assert!(s.level(100) <= 1.0 && s.level(100) >= 0.45);
-        assert_eq!(s.level(10000), 1.0);
-        for _ in 0..10 {
-            s.note(&[50, 60]);
-        }
-        assert!(s.level(1) >= 0.45);
     }
 }

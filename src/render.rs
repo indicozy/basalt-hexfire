@@ -5,6 +5,7 @@ use glow::HasContext;
 
 use crate::fire::{clamp01, Store, CUT, EMBER_AT, FAST_MS, FAST_W, GEOM, GLOW_AT, GLOW_GAIN, GLOW_GEOM, HALO_FRAC};
 use crate::fire::{RADIUS, RISE_MS, SLOW_MS, STOPS};
+use crate::wave::Front;
 
 /// Tier 0's colour, the base of every cell.
 const TIER0_RGB: [u8; 3] = [0xC2, 0xCA, 0xD0];
@@ -32,6 +33,11 @@ uniform float uGlow;
 uniform vec3 uTier[4];
 uniform vec3 uCard[16];
 uniform float uCardOn[16];
+uniform float uFrontOn;
+uniform float uFrontY;
+uniform float uFrontH;
+uniform float uFrontRow;
+uniform float uFrontK;
 out vec2 vLocal;
 out vec3 vBase;
 out float vBaseA;
@@ -59,7 +65,13 @@ void main() {
   vec3 c = uTier[tier];
   if (uCardOn[card] > 0.5) c = mix(c, uCard[card], 0.5);
   vBase = c;
-  vBaseA = 0.2 + 0.15 * aInfo.x;
+  float band = 0.0;                                   // the light band of the sweep
+  if (uFrontOn > 0.5) {
+    float dy = uFrontY - aCentre.y;                   // > 0: above the front, behind it
+    band = dy >= 0.0 ? exp(-dy / uFrontH) : exp(3.0 * dy / uFrontRow);
+  }
+  vBaseA = 0.2 + 0.15 * aInfo.x + uFrontK * band;
+  vBase = mix(vBase, vec3(1.0, 0.42, 0.16), 0.75 * band);      // the front is warm, like the embers behind it
   vHeat = h;
 }
 "#;
@@ -99,6 +111,15 @@ void main() {
   o = mix(vec4(vBase * vBaseA, vBaseA), vec4(heat(vHeat), 1.0), w) * cov * uFade;
 }
 "#;
+
+/// The light band in pixels: the front's y, its length, one layer height, and its strength.
+#[derive(Clone, Copy, Debug)]
+pub struct Band {
+    pub y: f32,
+    pub h: f32,
+    pub row: f32,
+    pub strength: f32,
+}
 
 /// A GLSL float literal.
 fn glsl(v: f64) -> String {
@@ -159,6 +180,14 @@ pub struct Renderer {
     u_glow: Option<glow::NativeUniformLocation>,
     u_rg: Option<glow::NativeUniformLocation>,
     u_fade: Option<glow::NativeUniformLocation>,
+    u_front_on: Option<glow::NativeUniformLocation>,
+    u_front_y: Option<glow::NativeUniformLocation>,
+    u_front_h: Option<glow::NativeUniformLocation>,
+    u_front_row: Option<glow::NativeUniformLocation>,
+    u_front_k: Option<glow::NativeUniformLocation>,
+    /// the mean y of each layer, and the layer height, in pixels
+    row_y: Vec<f32>,
+    layer_h: f32,
 }
 
 impl Renderer {
@@ -184,12 +213,21 @@ impl Renderer {
         centres: &[[f32; 2]],
         store: &mut Store,
         dense: bool,
+        grid: (u32, u32),
     ) -> Result<Renderer, String> {
         let tier0 = if dense { TIER0_DENSE_RGB } else { TIER0_RGB };
         let n = centres.len();
         if n != store.n {
             return Err(format!("renderer: {n} centres for {} cells", store.n));
         }
+        let (layers, experts) = (grid.0.max(1) as usize, grid.1.max(1) as usize);
+        let row_y: Vec<f32> = (0..layers)
+            .map(|l| {
+                let ys: Vec<f32> = centres.iter().skip(l * experts).take(experts).map(|c| c[1]).collect();
+                ys.iter().sum::<f32>() / ys.len().max(1) as f32
+            })
+            .collect();
+        let layer_h = if layers > 1 { (row_y[layers - 1] - row_y[0]) / (layers - 1) as f32 } else { pitch as f32 };
         let vs = compile(gl, glow::VERTEX_SHADER, &shader_src(VS_SRC))?;
         let fs = compile(gl, glow::FRAGMENT_SHADER, &shader_src(FS_SRC))?;
         // SAFETY: a context is current; every object is created here, checked, and owned by the Renderer.
@@ -286,6 +324,13 @@ impl Renderer {
                 u_glow: loc("uGlow"),
                 u_rg: loc("uRg"),
                 u_fade: loc("uFade"),
+                u_front_on: loc("uFrontOn"),
+                u_front_y: loc("uFrontY"),
+                u_front_h: loc("uFrontH"),
+                u_front_row: loc("uFrontRow"),
+                u_front_k: loc("uFrontK"),
+                row_y: row_y.clone(),
+                layer_h,
             })
         }
     }
@@ -320,9 +365,22 @@ impl Renderer {
         }
     }
 
+    /// The light band of the sweep in pixels: the front at row fraction `front.row` (the mean y of the layers
+    /// on either side of it, interpolated), its length in layer heights, and its strength.
+    pub fn band(&self, front: Option<Front>) -> Option<Band> {
+        let f = front?;
+        let last = self.row_y.len() - 1;
+        let r0 = (f.row.floor().max(0.0) as usize).min(last);
+        let r1 = (r0 + 1).min(last);
+        let t = (f.row - r0 as f64).clamp(0.0, 1.0) as f32;
+        let y = self.row_y[r0] + t * (self.row_y[r1] - self.row_y[r0]);
+        let row = self.layer_h.max(1.0);
+        Some(Band { y, h: (f.len as f32 * row).max(1.0), row, strength: f.strength })
+    }
+
     /// Draws the frame at `now` (ms) into the bound framebuffer, multiplied by `fade`: the clear, the bodies,
     /// then the glow added over them.
-    pub fn draw(&self, gl: &glow::Context, store: &mut Store, now: f64, fade: f32) {
+    pub fn draw(&self, gl: &glow::Context, store: &mut Store, now: f64, fade: f32, band: Option<Band>) {
         self.upload_fire(gl, store);
         let r = (self.pitch * RADIUS) as f32;
         // SAFETY: a context is current; the program, vao and uniform locations were made by this context.
@@ -342,6 +400,12 @@ impl Renderer {
             gl.uniform_1_f32(self.u_r.as_ref(), r);
             gl.uniform_1_f32(self.u_halo.as_ref(), HALO_FRAC as f32 * r);
             gl.uniform_1_f32(self.u_fade.as_ref(), fade);
+            let b = band.unwrap_or(Band { y: 0.0, h: 1.0, row: 1.0, strength: 0.0 });
+            gl.uniform_1_f32(self.u_front_on.as_ref(), if band.is_some() { 1.0 } else { 0.0 });
+            gl.uniform_1_f32(self.u_front_y.as_ref(), b.y);
+            gl.uniform_1_f32(self.u_front_h.as_ref(), b.h);
+            gl.uniform_1_f32(self.u_front_row.as_ref(), b.row);
+            gl.uniform_1_f32(self.u_front_k.as_ref(), b.strength);
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             gl.uniform_1_f32(self.u_glow.as_ref(), 0.0);

@@ -2,17 +2,20 @@
 
 hexfire is a prototype. It is not maintained: I don't plan updates, fixes or support. Feel free to fork it.
 
-hexfire is a live wallpaper for Linux on X11, written in Rust. It shows the experts of the mixture-of-experts model that runs on your [Basalt](https://github.com/jesdga95/basalt) server. Each hexagon is one expert, and it burns while the model answers.
+hexfire is a live wallpaper for Linux on X11, written in Rust. It shows the experts of the mixture-of-experts model that runs on your [Basalt](https://github.com/jesdga95/basalt) server. Each hexagon is one expert and each row is one layer. While the model answers, a wave of fire runs down the layers and lights the busiest experts in each one.
 
-![The wallpaper while Qwen4 35B A3B writes an answer](docs/fire.jpg)
+![The wallpaper while Qwen4 35B A3B writes an answer at about 160 tokens a second](docs/wave.gif)
 
 ## What it does
 
 - It draws straight into the X11 root pixmap, so it has no window.
 - It asks the server which model is loaded and changes the grid to match.
+- A faster answer gives a faster and brighter wave with more lit experts. When many tokens go through the model together, the wave gets wider.
 - When the model is idle, the hexagons turn grey and hexfire almost stops drawing.
 - It stops drawing when the display is off, the screen is locked, a window is fullscreen or windows cover the desktop.
 - If it finds no server, it shows a made-up fire.
+
+The wave is slower than the model. At 160 tokens a second the real passes through the layers would blur together, so each sweep shows the experts that were busiest since the last one.
 
 Basalt 0.10.0 only reports which groups of experts are busy. With that version the busy areas are real, but hexfire picks the single hexagons itself. A server with the `/api/experts/live` endpoint gives the exact experts. That endpoint is in the [`web-expert-hex`](https://github.com/indicozy/basalt/tree/web-expert-hex) branch of my fork.
 
@@ -35,7 +38,7 @@ I tested it on one PC only: Fedora, i3, picom, one 2560x1440 monitor and an NVID
 
 ## Cost compared with the web page
 
-Both versions drew the same kind of fire off screen at 2560x1440 and 30 fps.
+I measured this before I added the wave. Both versions drew the same kind of fire off screen at 2560x1440 and 30 fps.
 
 | | hexfire | Web page |
 |---|---|---|
