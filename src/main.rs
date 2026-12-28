@@ -5,17 +5,18 @@ mod feed;
 mod fire;
 mod glctx;
 mod link;
+mod meter;
 mod layout;
 mod pause;
 mod dims;
 mod net;
 mod render;
 mod rootwall;
+mod scene;
 mod shot;
 mod sim;
 mod synth;
 mod watch;
-mod wave;
 
 use app::Output as _;
 use args::{Args, Mode};
@@ -29,9 +30,6 @@ use render::Renderer;
 use rootwall::RootWall;
 use shot::Target;
 use sim::Sim;
-
-/// The drawn rectangle is the output shrunk by this share per side.
-const INSET: f64 = 0.03;
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -53,22 +51,19 @@ fn main() {
     }
 }
 
-/// The renderer for an output of `size`: the cell centres and pitch of the inset rectangle.
+/// The renderer for an output of `size`: the scene's cell centres, pitch and look.
 fn setup(gl: &glow::Context, size: (u32, u32), grid: (u32, u32), sim: &mut Sim) -> Result<Renderer, String> {
-    let (w, h) = (f64::from(size.0), f64::from(size.1));
-    let (l, e) = grid;
-    let rect = (INSET * w, INSET * h, w * (1.0 - 2.0 * INSET), h * (1.0 - 2.0 * INSET));
-    let lay = layout::grid_layout(l, e, rect.2, rect.3, 0.0).ok_or("the grid does not fit the output")?;
-    let centres = layout::centres(l, e, rect).ok_or("the grid has no cell centres")?;
     let dense = sim.look() == Look::Dense;
-    Renderer::new(gl, size, lay.pitch, &centres, &mut sim.store, dense, grid)
+    let (centres, pitch) = scene::place(sim.scene(), dense, grid, size).ok_or("the grid does not fit the output")?;
+    let style = scene::style(sim.scene(), dense);
+    Renderer::new(gl, size, pitch, &centres, &mut sim.store, style, grid.0)
 }
 
 /// The desktop: the fire is drawn into the root background until another program takes it.
 fn wallpaper(a: &Args) -> Result<(), String> {
     let watch = (!a.no_pause).then(|| (a.lock_class.as_str(), a.argb_covers));
     let (out, gl) = RootWall::open(watch)?;
-    let mut sim = Sim::new(a.seed, a.grid.0, a.grid.1, a.busy, a.fps);
+    let mut sim = Sim::with_scene(a.seed, a.grid.0, a.grid.1, a.busy, a.fps, a.scene);
     let rend = setup(&gl, out.size(), a.grid, &mut sim)?;
     // the worker is started only with a server; its wake writes into the pipe the loop polls
     let (rx, tx) = link::pipe()?;
@@ -109,7 +104,7 @@ fn screenshot(a: &Args, file: &str, at: f64) -> Result<(), String> {
     let (w, h) = a.size;
     let (l, e) = a.grid;
     let fps = a.fps;
-    let mut sim = Sim::new(a.seed, l, e, a.busy, fps);
+    let mut sim = Sim::with_scene(a.seed, l, e, a.busy, fps, a.scene);
     steer_at_rate(a, &mut sim);
     let ctx = GlCtx::open()?;
     let gl = &ctx.gl;
@@ -130,8 +125,7 @@ fn screenshot(a: &Args, file: &str, at: f64) -> Result<(), String> {
     if sim.take_base_dirty() {
         rend.upload_base(gl, sim.base());
     }
-    let band = rend.band(sim.front());
-    rend.draw(gl, &mut sim.store, now, 1.0, band);
+    rend.draw(gl, &mut sim.store, now, 1.0);
     let rgb = target.read_rgb(gl);
     target.delete(gl);
     shot::write_png(file, w, h, &rgb)
@@ -257,8 +251,7 @@ impl app::Paint for Painter<'_> {
         }
         let warm = sim.heard() || self.start.elapsed() >= COLD;
         let fade = if warm { sim.fade() } else { 0.0 };
-        let band = self.rend.band(sim.front());
-        self.rend.draw(self.gl, &mut sim.store, now, fade, band);
+        self.rend.draw(self.gl, &mut sim.store, now, fade);
         Ok(())
     }
 }
@@ -267,7 +260,7 @@ impl app::Paint for Painter<'_> {
 fn bench(a: &Args, secs: f64) -> Result<(), String> {
     let (w, h) = a.size;
     let fps = a.fps;
-    let mut sim = Sim::new(a.seed, a.grid.0, a.grid.1, true, fps);
+    let mut sim = Sim::with_scene(a.seed, a.grid.0, a.grid.1, true, fps, a.scene);
     steer_at_rate(a, &mut sim);
     let ctx = GlCtx::open()?;
     let gl = &ctx.gl;

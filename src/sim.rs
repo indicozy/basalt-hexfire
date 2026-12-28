@@ -1,10 +1,10 @@
-//! The simulation: synthetic or steered steps through the queue and the wave into the fire store, plus the per-cell
+//! The simulation: synthetic or steered steps through the queue and the scene's player into the fire store, plus the per-cell
 //! base level. Source events change the grid (fade out, rebuild, fade in), play hot steps, or steer the cells.
 use crate::feed::Queue;
 use crate::fire::Store;
 use crate::net::track::{Level, Look, SourceEvent};
 use crate::synth::{Steered, Step, Synth};
-use crate::wave::{Front, Wave};
+use crate::scene::{self, Player, Scene};
 
 const QUEUE_DELAY_MS: f64 = 0.0; // a step may play as soon as it is due
 const QUEUE_MAX_MS: f64 = 250.0; // a step later than this plays at once
@@ -49,7 +49,8 @@ pub struct Sim {
     tok_s: f32,
     steer_on: bool,
     pub store: Store,
-    wave: Wave,
+    scene: Scene,
+    player: Box<dyn Player>,
     queue: Queue<Step>,
     hot: Queue<Step>,
     hot_until: f64,
@@ -78,8 +79,13 @@ pub struct Sim {
 }
 
 impl Sim {
-    /// A synthetic run of `layers` x `experts` cells, drawn at `fps`. `busy` removes the generator's pauses.
+    #[cfg(test)]
     pub fn new(seed: u64, layers: u32, experts: u32, busy: bool, fps: f64) -> Sim {
+        Sim::with_scene(seed, layers, experts, busy, fps, Scene::Core)
+    }
+
+    /// A synthetic run of `layers` x `experts` cells, drawn at `fps`. `busy` removes the generator's pauses.
+    pub fn with_scene(seed: u64, layers: u32, experts: u32, busy: bool, fps: f64, scene: Scene) -> Sim {
         let n = (layers as usize) * (experts as usize);
         Sim {
             seed,
@@ -89,8 +95,9 @@ impl Sim {
             steer_cells: Vec::new(),
             tok_s: 0.0,
             steer_on: false,
-            store: Store::new(n),
-            wave: Wave::new(layers, experts),
+            store: Store::with_curve(n, scene::style(scene, false).curve),
+            scene,
+            player: scene::player(scene, layers, experts),
             queue: Queue::new(QUEUE_DELAY_MS, QUEUE_MAX_MS),
             hot: Queue::new(HOT_DELAY_MS, HOT_MAX_MS),
             hot_until: 0.0,
@@ -139,17 +146,13 @@ impl Sim {
         for step in due.iter().chain(hot_due.iter()) {
             self.play(step, now);
         }
-        let rows = self.wave.due(now);
-        for (_, idx, lv) in &rows {
-            self.store.flash(idx, lv, now);
-        }
-        let swept = !rows.is_empty() || self.wave.active();
+        let moved = self.player.advance(now, &mut self.store);
         let refreshed = now - self.base_at >= BASE_EVERY_MS && self.refresh_wanted();
         if refreshed {
             self.refresh_base(now);
         }
         let hot = self.store.tick(now);
-        drawn || played || hot || refreshed || swept
+        drawn || played || hot || refreshed || moved
     }
 
     /// Applies a source event at `now` (ms).
@@ -224,7 +227,7 @@ impl Sim {
     /// The next time (ms) the sim needs a call while resting: the generator's next step, or the next base
     /// refresh, whichever is first. While the grid fades or glows, the next frame. Once cooled: infinite.
     pub fn next_event(&self) -> f64 {
-        if self.fading() || self.wave.active() {
+        if self.fading() || self.player.active() {
             return self.last_now + self.frame_ms;
         }
         if self.layout.level == Level::Synthetic {
@@ -285,8 +288,8 @@ impl Sim {
 
     fn rebuild(&mut self, l: Layout, now: f64) {
         let n = l.cells();
-        self.store = Store::new(n);
-        self.wave = Wave::new(l.layers, l.experts);
+        self.store = Store::with_curve(n, scene::style(self.scene, l.look == Look::Dense).curve);
+        self.player = scene::player(self.scene, l.layers, l.experts);
         self.synth = Synth::new(self.seed, l.layers, l.experts, self.busy);
         self.steer = Steered::new(&l.model, l.layers, l.experts);
         self.steer.set(&self.steer_cells, self.tok_s, self.steer_on, now);
@@ -345,7 +348,7 @@ impl Sim {
     }
 
     fn play(&mut self, step: &Step, now: f64) {
-        self.wave.add(&step.idx, &step.count, now);
+        self.player.add(&step.idx, &step.count, now);
         for (&i, &c) in step.idx.iter().zip(&step.count) {
             if let Some(r) = self.recent.get_mut(i as usize) {
                 *r += c as f64;
@@ -377,9 +380,9 @@ impl Sim {
         self.base_dirty = true;
     }
 
-    /// The wave's front while a pass runs, for the painter's light band.
-    pub fn front(&self) -> Option<Front> {
-        self.wave.front()
+
+    pub fn scene(&self) -> Scene {
+        self.scene
     }
 
     /// The base level per cell, 0..1 (index layer * E + e).

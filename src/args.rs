@@ -1,5 +1,7 @@
 //! Command line: the wallpaper (the default), and the offscreen --screenshot and --bench modes.
 
+use crate::scene::Scene;
+
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:8081";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -41,11 +43,12 @@ pub struct Args {
     pub argb_covers: ArgbCovers,
     /// offscreen modes: show a model answering at this many tokens a second, not the made-up run
     pub rate: Option<f64>,
+    pub scene: Scene,
 }
 
-const USAGE: &str = "usage: hexfire [--server URL|off] [--no-pause] [--lock-class CLASS] [--argb-covers probe|never|always] \
-[--busy] [--stats SECONDS] [--seed N] [--grid LxE] [--fps N]\n       hexfire --screenshot FILE --at SECONDS [--size WxH] [--seed N] [--busy] \
-[--grid LxE] [--fps N] [--rate TOKENS_S]\n       hexfire --bench SECONDS [--stats SECONDS] [--size WxH] [--seed N] [--busy] \
+const USAGE: &str = "usage: hexfire [--look core|tide|hives] [--server URL|off] [--no-pause] [--lock-class CLASS] [--argb-covers probe|never|always] \
+[--busy] [--stats SECONDS] [--seed N] [--grid LxE] [--fps N]\n       hexfire --screenshot FILE --at SECONDS [--look NAME] [--size WxH] [--seed N] [--busy] \
+[--grid LxE] [--fps N] [--rate TOKENS_S]\n       hexfire --bench SECONDS [--look NAME] [--stats SECONDS] [--size WxH] [--seed N] [--busy] \
 [--grid LxE] [--fps N] [--rate TOKENS_S]";
 
 pub fn parse(argv: &[String]) -> Result<Args, String> {
@@ -54,6 +57,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     let mut grid = (32u32, 224u32);
     let mut size: Option<(u32, u32)> = None;
     let mut busy = false;
+    let mut scene = Scene::Core;
     let mut rate = None;
     let mut stats = None;
     let mut screenshot: Option<String> = None;
@@ -79,6 +83,14 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "--screenshot" => screenshot = Some(value("--screenshot")?),
             "--at" => at = Some(non_negative(&value("--at")?, "--at")?),
             "--bench" => bench = Some(positive(&value("--bench")?, "--bench")?),
+            "--look" => {
+                scene = match value("--look")?.as_str() {
+                    "tide" => Scene::Tide,
+                    "hives" => Scene::Hives,
+                    "core" => Scene::Core,
+                    v => return Err(format!("--look needs core, tide or hives, got {v}")),
+                }
+            }
             "--rate" => rate = Some(positive(&value("--rate")?, "--rate")?),
             "--stats" => stats = Some(positive(&value("--stats")?, "--stats")?),
             "--server" => {
@@ -131,7 +143,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
         return Err(format!("--rate only goes with --screenshot or --bench\n{USAGE}"));
     }
     let size = size.unwrap_or((2560, 1440));
-    Ok(Args { mode, seed, fps, grid, size, busy, stats, server, no_pause, lock_class, argb_covers, rate })
+    Ok(Args { mode, seed, fps, grid, size, busy, stats, server, no_pause, lock_class, argb_covers, rate, scene })
 }
 
 /// "off" is None; otherwise an http or https URL.
@@ -177,6 +189,14 @@ mod tests {
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn look_names() {
+        assert_eq!(parse(&args("")).unwrap().scene, Scene::Core);
+        for (name, scene) in [("tide", Scene::Tide), ("hives", Scene::Hives), ("core", Scene::Core)] {
+            assert_eq!(parse(&args(&format!("--look {name}"))).unwrap().scene, scene);
+        }
     }
 
     #[test]
@@ -244,6 +264,8 @@ mod tests {
             "--bench 5 --no-pause",
             "--bench 5 --argb-covers never",
             "--rate 60",
+            "--look waves",
+            "--look",
             "--bench 5 --rate 0",
             "--server ftp://x",
             "--server",

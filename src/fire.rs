@@ -7,25 +7,10 @@ pub const SLOW_MS: f64 = 800.0; // the red embers' cooling time constant
 pub const FAST_W: f64 = 0.55; // the share of the fast part; the slow part has the rest
 pub const PICK_GAIN: f64 = 0.25; // a pick adds this share of the heat still missing, times its level
 pub const CUT: f64 = 0.03; // after the rise, under this a cell is zero
-pub const EMBER_AT: f64 = 0.3; // from this heat up a cell shows the pure ember colour
-pub const GLOW_AT: f64 = 0.8; // cells above this get a soft glow past their edge
-pub const GLOW_GAIN: f64 = 0.8; // the glow's peak brightness
-pub const HALO_FRAC: f64 = 0.35; // the glow's falloff length, of the hexagon's circumradius
-pub const GLOW_GEOM: f64 = 1.6; // the glow quad's circumradius, of the hexagon's
 pub const REBASE_MS: f64 = 30000.0; // relative times are kept against an epoch at most this old
 pub const RADIUS: f64 = 0.9 / 1.732_050_807_568_877_2; // circumradius per pitch (flat-to-flat gap a tenth of the pitch)
 pub const GEOM: f64 = 1.04; // the drawn hexagon is this much bigger; the edge is cut in the fragment shader
 pub const NEVER: f64 = -1e12; // a time long before any pick
-
-/// heatAt's ember stops: (position, [r, g, b] in 0..255); the shader interpolates the same table.
-pub const STOPS: [(f64, [f64; 3]); 6] = [
-    (0.0, [42.0, 51.0, 60.0]),
-    (0.30, [90.0, 42.0, 30.0]),
-    (0.48, [184.0, 64.0, 26.0]),
-    (0.64, [242.0, 102.0, 43.0]),
-    (0.82, [255.0, 181.0, 71.0]),
-    (1.0, [255.0, 241.0, 214.0]),
-];
 
 pub fn clamp01(v: f64) -> f64 {
     if v > 0.0 {
@@ -35,16 +20,36 @@ pub fn clamp01(v: f64) -> f64 {
     }
 }
 
-/// The heat of a pick: `from` at t0 (the heat then), `to` at the end of the rise, now (ms).
-pub fn fire_at(from: f64, to: f64, t0: f64, now: f64) -> f64 {
-    let x = (now - t0).max(0.0);
-    if x < RISE_MS {
-        let e = x / RISE_MS;
-        return from + (to - from) * (1.0 - (1.0 - e).powi(3));
+/// The fire curve's constants, in ms and heat 0..1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Curve {
+    pub rise: f64,
+    pub fast: f64,
+    pub slow: f64,
+    pub fast_w: f64,
+    pub cut: f64,
+}
+
+impl Curve {
+    /// The curve of the lit rows of a model without experts.
+    pub const ROWS: Curve = Curve { rise: RISE_MS, fast: FAST_MS, slow: SLOW_MS, fast_w: FAST_W, cut: CUT };
+
+    /// The heat of a pick: `from` until t0, `to` at the end of the rise, then cooling; now in ms.
+    pub fn at(&self, from: f64, to: f64, t0: f64, now: f64) -> f64 {
+        let x = (now - t0).max(0.0);
+        if x < self.rise {
+            let e = x / self.rise;
+            return from + (to - from) * (1.0 - (1.0 - e).powi(3));
+        }
+        let u = x - self.rise;
+        let h = to * (self.fast_w * (-u / self.fast).exp() + (1.0 - self.fast_w) * (-u / self.slow).exp());
+        if h < self.cut { 0.0 } else { h }
     }
-    let u = x - RISE_MS;
-    let h = to * (FAST_W * (-u / FAST_MS).exp() + (1.0 - FAST_W) * (-u / SLOW_MS).exp());
-    if h < CUT { 0.0 } else { h }
+}
+
+#[cfg(test)]
+pub fn fire_at(from: f64, to: f64, t0: f64, now: f64) -> f64 {
+    Curve::ROWS.at(from, to, t0, now)
 }
 
 /// The `to` of a pick of `level` on a cell at heat `from`: never below from, never above 1.
@@ -64,6 +69,7 @@ pub struct Dirty {
 /// CPU state of the fires: from, to and the absolute time per cell; the relative times are kept against an epoch.
 pub struct Store {
     pub n: usize,
+    pub curve: Curve,
     /// interleaved per cell: from, to, time relative to the epoch (ms); the GPU copy
     pub fl: Vec<f32>,
     pub epoch: f64,
@@ -79,13 +85,19 @@ pub struct Store {
 }
 
 impl Store {
+    #[cfg(test)]
     pub fn new(n: usize) -> Store {
+        Store::with_curve(n, Curve::ROWS)
+    }
+
+    pub fn with_curve(n: usize, curve: Curve) -> Store {
         let mut fl = vec![0.0f32; 3 * n];
         for i in 0..n {
             fl[3 * i + 2] = NEVER as f32;
         }
         Store {
             n,
+            curve,
             fl,
             epoch: f64::NAN,
             t_abs: vec![NEVER; n],
@@ -113,6 +125,11 @@ impl Store {
 
     /// A pick: heats each cell from its heat now; a pick never lowers the heat.
     pub fn flash(&mut self, idx: &[u32], lv: &[f32], now: f64) {
+        self.flash_at(idx, lv, now, &[]);
+    }
+
+    /// As flash, with each cell's start time (`now` when `t0` is empty). A later one leaves the cell as it is until then.
+    pub fn flash_at(&mut self, idx: &[u32], lv: &[f32], now: f64, t0: &[f64]) {
         self.set_epoch(now);
         for (k, &i) in idx.iter().enumerate() {
             let l = clamp01(lv[k] as f64);
@@ -120,14 +137,15 @@ impl Store {
             if !(l > 0.0) || i >= self.n {
                 continue;
             }
-            let from = fire_at(self.from_h[i], self.to_h[i], self.t_abs[i], now);
+            let from = self.heat(i, now);
             let to = pick_to(from, l);
+            let start = t0.get(k).copied().unwrap_or(now);
             self.from_h[i] = from;
             self.to_h[i] = to;
-            self.t_abs[i] = now;
+            self.t_abs[i] = start;
             self.fl[3 * i] = from as f32;
             self.fl[3 * i + 1] = to as f32;
-            self.fl[3 * i + 2] = (now - self.epoch) as f32;
+            self.fl[3 * i + 2] = (start - self.epoch) as f32;
             if self.pos[i] < 0 {
                 self.pos[i] = self.n_act as isize;
                 self.act[self.n_act] = i;
@@ -138,13 +156,18 @@ impl Store {
         }
     }
 
+    /// The heat of cell `i` at `now`.
+    pub fn heat(&self, i: usize, now: f64) -> f64 {
+        self.curve.at(self.from_h[i], self.to_h[i], self.t_abs[i], now)
+    }
+
     /// Drop the cells that have cooled to zero; true while any is left.
     pub fn tick(&mut self, now: f64) -> bool {
         self.set_epoch(now);
         let mut k = 0;
         while k < self.n_act {
             let i = self.act[k];
-            if now - self.t_abs[i] >= RISE_MS && fire_at(self.from_h[i], self.to_h[i], self.t_abs[i], now) == 0.0 {
+            if now - self.t_abs[i] >= self.curve.rise && self.heat(i, now) == 0.0 {
                 self.pos[i] = -1;
                 self.n_act -= 1;
                 if k < self.n_act {
